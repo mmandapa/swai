@@ -1,0 +1,69 @@
+name: swai-compression
+
+x-runtime: &runtime
+  build: .
+  environment:
+    DATABASE_URL: postgresql://compression:local-demo@postgres:5432/compression
+    KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  depends_on:
+    postgres:
+      condition: service_healthy
+    kafka:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  # Local durable state. The schema runs when Postgres initializes its volume.
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: compression
+      POSTGRES_USER: compression
+      POSTGRES_PASSWORD: local-demo
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: [CMD, pg_isready, -h, localhost, -U, compression, -d, compression]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  # A single Kafka broker is sufficient for the one-machine prototype.
+  kafka:
+    image: apache/kafka:4.3.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: [CMD, /opt/kafka/bin/kafka-topics.sh, --bootstrap-server, kafka:9092, --list]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+
+  # Relay publishes outbox entries and recovers expired worker leases.
+  relay:
+    <<: *runtime
+    image: swai-compression-runtime:local
+    command: [python, -m, compression_service.queue, relay]
+
+  # Four replicas run one compression subprocess each, with a one-CPU quota.
+  worker:
+    <<: *runtime
+    image: swai-compression-runtime:local
+    command: [python, -m, compression_service.queue, worker]
+    scale: 4
+    cpus: 1.0
+
+volumes:
+  postgres-data:
+  kafka-data:

@@ -1,0 +1,4 @@
+**
+!requirements.txt
+!compression_service/
+!compression_service/*.py
